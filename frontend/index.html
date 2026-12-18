@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CaP-X · Robot control</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<main id="screen">
+<header>
+  <div class="brand">
+    <svg width="38" height="38" viewBox="0 0 38 38" fill="none" aria-hidden="true">
+      <path fill="currentColor" d="M18 1 2 10v18l16 9v-7L8 24V14l10-6zM21 1v7l10 6v10l-10 6v7l16-9V10z"/>
+      <path fill="currentColor" d="m19.5 12 6.1 3.5v7l-6.1 3.6-6.1-3.6v-7z"/>
+    </svg>CaP-X
+  </div>
+  <span class="divider"></span>
+  <div class="task">Weight classification</div>
+  <div class="legend"><span><i class="blue"></i>Light</span><span><i class="yellow"></i>Heavy</span></div>
+  <div class="telemetry">
+    <span id="assistance" hidden>Geometry assisted</span>
+    <span id="connection"><i></i><b>Connecting</b></span>
+    <span><i data-icon="chip"></i><b id="gpu">GPU —</b></span>
+    <span title="Simulation time"><i data-icon="clock"></i><b id="clock">00:00.0</b></span>
+  </div>
+</header>
+<section class="layout">
+  <div class="visual">
+    <article class="card maincam">
+      <div id="field" class="camera" title="Click a surface to preview a hover target">
+        <img id="primary" draggable="false" alt="">
+        <div class="source"><i data-icon="camera"></i><span id="primaryTitle">External camera</span></div>
+        <div class="step">STEP <b id="step">—</b></div>
+        <div id="reticle" hidden></div>
+        <div id="offline">Waiting for cameras</div>
+      </div>
+      <div class="target">
+        <i data-icon="target"></i>
+        <div><h3 id="targetLabel">Select a target</h3>
+          <span id="targetInfo">Click the camera view to preview a hover point.</span></div>
+        <button id="clear" title="Clear target" aria-label="Clear target" hidden><i data-icon="x"></i></button>
+        <button id="go" disabled><i data-icon="move"></i>Move above point</button>
+      </div>
+    </article>
+    <div class="lower">
+      <article class="camera card" id="swap" tabindex="0" role="button" aria-label="Swap cameras">
+        <img id="secondary" draggable="false" alt="">
+        <div class="source"><i data-icon="camera"></i><span id="secondaryTitle">Wrist camera</span></div>
+        <span class="swap" title="Swap cameras"><i data-icon="swap"></i></span>
+      </article>
+      <article class="card log">
+        <div class="row"><h2><i data-icon="history"></i>Action history</h2><span id="count">0 actions</span></div>
+        <div id="log"></div>
+      </article>
+    </div>
+    <article id="touch" class="card" hidden>
+      <div class="row">
+        <h2><i data-icon="pads"></i>Fingertip sensors</h2>
+        <span id="touchStamp"></span>
+      </div>
+      <div class="pad-grid">
+        <figure>
+          <figcaption>Left <span>Depth <b id="leftDepth">—</b></span></figcaption>
+          <div class="gel"><img id="leftPad" alt="Left GelSight markers" draggable="false"><span>No image</span></div>
+        </figure>
+        <figure>
+          <figcaption>Right <span>Depth <b id="rightDepth">—</b></span></figcaption>
+          <div class="gel"><img id="rightPad" alt="Right GelSight markers" draggable="false"><span>No image</span></div>
+        </figure>
+        <table id="features" hidden aria-label="CaP-X fingertip features">
+          <thead><tr><th scope="col">Feature</th><th scope="col">Left</th><th scope="col">Right</th></tr></thead>
+          <tbody>
+            <tr data-value="contact"><th scope="row" title="Surface within sensor range">Contact flag</th><td></td><td></td></tr>
+            <tr data-value="marker_displacement_px"><th scope="row">Displacement <small>px</small></th><td></td><td></td></tr>
+            <tr data-value="marker_coherence"><th scope="row">Coherence</th><td></td><td></td></tr>
+            <tr data-value="marker_shear_dx"><th scope="row">Shear X <small>px</small></th><td></td><td></td></tr>
+            <tr data-value="marker_shear_dy"><th scope="row">Shear Y <small>px</small></th><td></td><td></td></tr>
+            <tr data-value="marker_anisotropy"><th scope="row">Anisotropy</th><td></td><td></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </article>
+  </div>
+  <aside class="card" id="controls">
+    <div class="pose">
+      <div class="row"><h2>Robot control</h2><strong id="phase">Starting</strong></div>
+      <div class="posehint">Gripper center</div>
+      <div class="metrics">
+        <div><label class="x">X</label><output id="mx">—</output></div>
+        <div><label class="y">Y</label><output id="my">—</output></div>
+        <div><label class="z">Z</label><output id="mz">—</output></div>
+        <div><label>Grip</label><output id="grip">—</output></div>
+      </div>
+    </div>
+    <nav id="panels" aria-label="Control panels">
+      <button data-panel="move" aria-pressed="true">Move</button>
+      <button data-panel="pose">Pose</button>
+      <button data-panel="grip">Gripper</button>
+    </nav>
+    <div id="movePanel" class="panel">
+      <section class="quick">
+        <div class="row"><h3>Quick move</h3><span>Press − or + to move now</span></div>
+        <div class="row"><span>World translation</span><div class="segments" id="steps" aria-label="Translation step"></div></div>
+        <div class="axis-buttons">
+          <div class="pair">
+            <button data-axis="x" data-sign="-1">X−</button><button data-axis="x" data-sign="1">X+</button>
+          </div>
+          <div class="pair">
+            <button data-axis="y" data-sign="-1">Y−</button><button data-axis="y" data-sign="1">Y+</button>
+          </div>
+          <div class="pair">
+            <button data-axis="z" data-sign="-1">Z−</button><button data-axis="z" data-sign="1">Z+</button>
+          </div>
+        </div>
+        <div class="row"><span>Tool rotation</span><div class="segments" id="angles" aria-label="Rotation step"></div></div>
+        <div class="axis-buttons" id="rotate"></div>
+      </section>
+      <section class="numeric custom-move">
+        <div class="row">
+          <h3>Custom move</h3>
+          <select id="coord" aria-label="Custom move axes">
+            <option value="world">World axes</option><option value="ee">Tool axes</option>
+          </select>
+        </div>
+        <div class="fields three">
+          <label>ΔX · mm<input id="dx" type="number" min="-100" max="100" step="any" value="0"></label>
+          <label>ΔY · mm<input id="dy" type="number" min="-100" max="100" step="any" value="0"></label>
+          <label>ΔZ · mm<input id="dz" type="number" min="-100" max="100" step="any" value="0"></label>
+        </div>
+        <div class="fields three">
+          <label>ΔRx · rad<input id="drx" type="number" min="-0.5" max="0.5" step="any" value="0"></label>
+          <label>ΔRy · rad<input id="dry" type="number" min="-0.5" max="0.5" step="any" value="0"></label>
+          <label>ΔRz · rad<input id="drz" type="number" min="-0.5" max="0.5" step="any" value="0"></label>
+        </div>
+        <p>At least one axis must reach 2 mm or 0.02 rad.</p>
+        <div class="buttons"><button id="zeroDelta">Zero fields</button>
+          <button id="reviewDelta" class="review">Review move</button></div>
+        <div class="row shift" title="Measured gripper center shift along the robot base axes">
+          <span>Last shift</span><div id="measuredDelta" class="readout"></div>
+        </div>
+      </section>
+    </div>
+    <div id="posePanel" class="panel numeric" hidden>
+      <div class="query">
+        <div class="row"><h3>Scene geometry</h3><span id="geometryMode">Simulator assistance</span></div>
+        <div class="lookup">
+          <input id="object" list="objects" aria-label="Object name" value="block" maxlength="32" spellcheck="false" autocomplete="off">
+          <datalist id="objects"><option value="block"><option value="blue_plate"><option value="yellow_plate"></datalist>
+          <button id="readObject">Read object</button>
+          <button id="readGrasp">Get grasp</button>
+        </div>
+        <div id="sceneData" aria-live="polite"></div>
+      </div>
+      <div class="row">
+        <h3>Target pose</h3>
+        <select id="reference" aria-label="Target reference">
+          <option value="flange">Flange</option><option value="centre">Gripper center</option>
+        </select>
+        <button id="readEE" title="Load the latest measured robot pose">Use current</button>
+      </div>
+      <div class="fields three">
+        <label>X · mm<input id="px" type="number" step="any"></label>
+        <label>Y · mm<input id="py" type="number" step="any"></label>
+        <label>Z · mm<input id="pz" type="number" step="any"></label>
+      </div>
+      <div class="fields four" aria-label="Orientation WXYZ">
+        <label>Qw<input id="qw" type="number" step="any"></label>
+        <label>Qx<input id="qx" type="number" step="any"></label>
+        <label>Qy<input id="qy" type="number" step="any"></label>
+        <label>Qz<input id="qz" type="number" step="any"></label>
+      </div>
+      <div class="row approach"><label for="approach">Approach · mm</label>
+        <input id="approach" type="number" value="0" min="0" step="any">
+        <button id="reviewPose" class="review">Review move</button>
+      </div>
+      <div id="eeData" class="readout"></div>
+    </div>
+    <div id="gripPanel" class="panel" hidden>
+      <section class="quick">
+        <div class="row"><h3>Quick grip</h3><span>Executes immediately</span></div>
+        <div class="row"><span>Auto close depth</span><div class="segments" id="depths"
+          title="Lower values grip more firmly" aria-label="Auto close depth"></div></div>
+        <div class="buttons">
+          <button id="open"><i data-icon="open"></i>Full open</button>
+          <button id="close"><i data-icon="close"></i>Auto close</button>
+        </div>
+      </section>
+      <section class="numeric aperture-control">
+        <div class="row"><h3>Set opening · %</h3><span id="actualGrip"></span></div>
+        <div class="aperture">
+          <button id="less" aria-label="Reduce opening by 2 percentage points">−2%</button>
+          <input id="opening" type="number" min="0" max="100" step="any" aria-label="Target opening percent">
+          <button id="more" aria-label="Increase opening by 2 percentage points">+2%</button>
+          <button id="useGrip">Use current</button>
+        </div>
+        <p>0% fully closed · 100% fully open. Contact can stop the fingers before they reach the target.</p>
+        <button id="reviewGrip" class="review">Review opening</button>
+      </section>
+      <section class="numeric custom-close">
+        <div class="row"><h3>Custom close</h3>
+          <label for="threshold">Gel depth · mm</label>
+          <input id="threshold" type="number" min="0" max="34" step="any" value="26">
+        </div>
+        <p>Adaptive grip uses pad contact. Lower depth targets grip more firmly.</p>
+        <button id="reviewDepth" class="review">Review adaptive close</button>
+      </section>
+    </div>
+    <div class="footer buttons">
+      <button id="reset"><i data-icon="reset"></i>Reset</button>
+      <button id="finish"><i data-icon="flag"></i>Finish task</button>
+      <button id="recover" hidden>Verify state</button>
+    </div>
+  </aside>
+</section>
+<div id="toast" hidden></div>
+<dialog id="confirm">
+  <h2 id="confirmTitle"></h2><p id="description"></p><div id="planDetails" hidden></div>
+  <div class="buttons"><button id="cancel">Cancel</button><button id="yes">Confirm</button></div>
+</dialog>
+</main>
+</body>
+</html>

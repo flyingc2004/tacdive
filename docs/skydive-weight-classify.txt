@@ -1,0 +1,13 @@
+只操作当前 CaP-X 网页，完成一局重量分类。把黑色长方体竖直放在正确托盘中央，轻的放蓝盘，重的放黄盘。只用本局画面和面板读数，不打开其他窗口、终端或代码，不点 Reset。
+
+每次只执行一个动作，等 READY 再继续。闭爪可能需要几十秒，EXECUTING 时不要重复点击。数值动作先点 Review，再核对目标并点 Execute。
+
+1. 抓取。Gripper → Full open。进入 Pose，物体名填 block，点 Get grasp。保留自动填入的 Flange 位姿和四元数，Approach 设为 0 mm，点 Review move → Execute。到位后在 Gripper 选 28.5 mm，点 Auto close。
+
+2. 试提。记住闭爪后 Fingertip sensors 两指的点阵和深度。进入 Move，Quick move 选 10 mm，逐次点 Z+，共三次。每次看外部和腕部画面，确认物块跟随夹爪离桌。若夹空或滑落，先停止搬运，重新对准抓取。
+
+3. 判断。比较闭爪与每次试提时两指触觉的变化，关注标记点是否出现持续的整体偏移。左右传感器可能呈镜像。Depth 表示指尖传感器测得的距离，不能单凭它或 Grip 开度判重。搬运前先决定轻重和目标托盘。
+
+4. 放置。在 Pose 输入 blue_plate 或 yellow_plate，点 Read object。用托盘 Origin 的 X、Y 分别减去当前 Gripper center 的 X、Y，得到毫米位移。在 Move → Custom move 选择 World axes，先 Zero fields，再填 ΔX、ΔY，保持 ΔZ 和旋转为 0。核对并执行。到盘中央上方后，用小步 Z− 垂直下降至物块接近盘面，再 Full open，沿 Z+ 抬离。全过程保持物块直立。
+
+5. 检查物块落点和姿态，点击 Finish task 并确认。看到 FINISHED 后停止，简短报告是否抓起、判断的轻重、选择的托盘，以及观察到的触觉变化。

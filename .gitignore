@@ -1,0 +1,16 @@
+runs/
+.runtime/
+__pycache__/
+.pytest_cache/
+node_modules/
+*.pyc
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.log
+*.private
+*.private.jsonl
+private_actions.jsonl
+*.mp4

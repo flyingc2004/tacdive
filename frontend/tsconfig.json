@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target": "ES2020", "module": "none", "strict": true,
+    "lib": ["DOM","DOM.Iterable","ES2020"], "noEmitOnError": true,
+    "outFile": "app.js", "removeComments": false
+  },
+  "files": ["app.ts"]
+}

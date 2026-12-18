@@ -1,0 +1,15 @@
+{
+  "task": "weight_classify",
+  "label": "Weight classification",
+  "cameras": ["head", "wrist"],
+  "actions": ["move_delta", "goto_pose", "rotate_ee", "open_gripper", "close_gripper", "move_to_point"],
+  "steps_mm": [2, 5, 10, 50],
+  "angles_deg": [5, 15],
+  "hover_m": 0.04,
+  "travel_z_m": 0.115,
+  "centre_min_m": [0.21, -0.29, 0.012],
+  "centre_max_m": [0.65, 0.29, 0.34],
+  "gripper": {"use_adaptive_grasp": true, "force_threshold": 26.0},
+  "gel_far_plane_mm": 34.0,
+  "close_depths_mm": [26, 27, 28.5]
+}
