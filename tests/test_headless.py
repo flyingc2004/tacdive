@@ -2,7 +2,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from simulator.headless import check_attachments, with_fine_opening, with_scene_queries
+from simulator.headless import check_attachments, pin_single_gpu, with_fine_opening, with_scene_queries
+
+
+def test_single_gpu_uses_physical_renderer_and_visible_cuda_device():
+    args = dict(active_gpu=0, physics_gpu=2, multi_gpu=True)
+    pin_single_gpu(args, "2")
+    assert args == dict(active_gpu=2, physics_gpu=0, multi_gpu=False)
+
+
+@pytest.mark.parametrize("gpu", [None, "auto", "-1", "8", "cuda:0"])
+def test_single_gpu_requires_supported_physical_index(gpu):
+    with pytest.raises(ValueError, match="CAPX_RENDER_GPU"):
+        pin_single_gpu({}, gpu)
 
 
 def test_scene_queries_enabled_before_task_construction():

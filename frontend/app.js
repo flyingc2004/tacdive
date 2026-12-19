@@ -30,6 +30,7 @@ let current;
 let sources = { head: '', wrist: '' };
 let view = { primary: 'head', step: 5, angle: 5, depth: 26, panel: 'move' };
 let initView = true;
+let switchingSince = 0;
 const opposite = (cam) => cam === 'head' ? 'wrist' : 'head';
 const cameraLabel = (cam) => cam === 'head' ? 'External camera' : 'Wrist camera';
 let toastTimer;
@@ -103,6 +104,12 @@ const mm = (m) => (m * 1000).toFixed(1);
 const xyz = (p) => p.map((m, i) => 'XYZ'[i] + ' ' + mm(m)).join('   ') + ' mm';
 function target(s) {
     const pick = s.preview, cam = s.frame.cameras[view.primary];
+    if (s.task === 'blind_pick_balls') {
+        el('targetLabel').textContent = 'Gripper center';
+        el('targetInfo').textContent = xyz(s.frame.centre);
+        el('reticle').hidden = el('clear').hidden = true;
+        return;
+    }
     const cursor = el('reticle');
     cursor.hidden = !(pick && pick.camera === view.primary);
     if (pick && cam) {
@@ -124,6 +131,7 @@ function titleFor(item) {
         case 'move_delta': return p.drx || p.dry || p.drz ? 'Move · ' + (p.coord === 'ee' ? 'tool' : 'world') + ' rotation' :
             'Move ' + ['x', 'y', 'z'].filter(a => p['d' + a]).map(a => a.toUpperCase() + ' ' + (p['d' + a] > 0 ? '+' : '') + Number(mm(p['d' + a]))).join(' ') + ' mm';
         case 'rotate_ee': return ['Roll', 'Pitch', 'Yaw']['xyz'.indexOf(p.axis)] + ' ' + Math.round(p.angle_rad * 180 / Math.PI) + '°';
+        case 'rotate_gripper': return 'Turn ' + Number((p.angle_rad * 180 / Math.PI).toFixed(2)) + '°';
         case 'move_to_point': return 'Move above point';
         case 'open_gripper': return 'Open gripper';
         case 'close_gripper': return p.force_threshold ? 'Close · ' + p.force_threshold + ' mm' : 'Close gripper';
@@ -187,8 +195,10 @@ function lock() {
         input.disabled = !ready;
     const allow = ready && !!s?.geometry_available;
     field('object').disabled = btn('readObject').disabled = !allow;
-    btn('readGrasp').disabled = !allow || field('object').value.trim() !== 'block';
+    btn('readGrasp').disabled = !allow || !(s?.grasps ?? ['block']).includes(field('object').value.trim());
     btn('reset').disabled = !(connected && !sending && (ready || s?.status === 'FINISHED'));
+    for (const id of ['task', 'seed', 'mode', 'load'])
+        btn(id).disabled = btn('reset').disabled;
     btn('go').disabled = !ready || !s?.preview;
     btn('recover').hidden = s?.status !== 'UNKNOWN';
     btn('recover').disabled = !connected || sending;
@@ -226,20 +236,63 @@ function renderTouch(s, connected) {
         }
     }
 }
+function sessionControls(s) {
+    const task = s.task ?? 'weight_classify', tasks = s.tasks ?? { weight_classify: 'Weight' };
+    el('task').replaceChildren(...Object.entries(tasks).map(([k, v]) => new Option(v, k)));
+    field('task').value = task;
+    field('mode').value = s.tactile_mode ?? 'off';
+    field('seed').value = String(s.seed);
+    el('activeTask').textContent = (tasks[task] ?? task) + ' · Seed ' + s.seed + ' · ' + field('mode').value;
+    const req = s.request, seq = req?.force_time_sequence;
+    el('goal').textContent = seq ? seq.map((v, i) => v + (i % 2 ? ' s' : ' N')).join(' / ') + '  (±' + req.tolerance_N + ' N)' :
+        s.goal ?? 'Light: blue  /  Heavy: yellow';
+    const names = s.objects ?? ['block', 'blue_plate', 'yellow_plate'];
+    el('objects').replaceChildren(...names.map(n => new Option(n, n)));
+    field('object').value = names[0] ?? '';
+    el('turnTab').hidden = task !== 'bulb_tightening';
+    const blind = task === 'blind_pick_balls';
+    el('blindView').hidden = !blind;
+    el('go').hidden = blind;
+    el('field').classList.toggle('blind', blind);
+    el('field').title = blind ? '' : 'Click a surface to preview a hover target';
+    el('swap').hidden = !s.frame.cameras.wrist;
+    el('swap').closest('.visual').classList.toggle('single', el('swap').hidden);
+    el('bounds').replaceChildren();
+    if (blind && req) {
+        for (const [label, values] of [['Box center · XY', req.box_center_m], ['Box size', req.box_size_m],
+            ['Rim height', [req.rim_z_m]], ['Bowl center · XY', req.bowl_center_m]]) {
+            if (!values || values.some(n => n == null))
+                continue;
+            const dt = document.createElement('dt'), dd = document.createElement('dd');
+            dt.textContent = label;
+            dd.textContent = values.map(v => Number(mm(v))).join(' / ') + ' mm';
+            el('bounds').append(dt, dd);
+        }
+    }
+}
 function paint(s, frames) {
     const previous = current;
+    if (s.status === 'SWITCHING')
+        switchingSince || (switchingSince = Date.now());
+    else if (s.episode_id !== previous?.episode_id)
+        switchingSince = 0;
     if (previous && (!s.connected || s.episode_id !== previous.episode_id || s.frame.seq !== previous.frame.seq ||
         s.status !== previous.status))
         confirmDialog.close();
     if (initView || replay || s.episode_id !== previous?.episode_id) {
         // Old recordings and sessions used separate jog and delta panels.
-        const panel = s.view.panel === 'pose' || s.view.panel === 'grip' ? s.view.panel : 'move';
+        const panel = s.view.panel === 'pose' || s.view.panel === 'grip' || (s.task === 'bulb_tightening' && s.view.panel === 'turn') ? s.view.panel : 'move';
         view = { ...s.view, panel, depth: s.view.depth ?? 26 };
         initView = false;
+        if (!s.frame.cameras[view.primary])
+            view.primary = 'head';
         restoreForm(s);
+        sessionControls(s);
+        if (s.view.form?.object !== undefined)
+            field('object').value = String(s.view.form.object);
     }
     current = s;
-    sources = frames;
+    sources = s.task === 'blind_pick_balls' ? { ...frames, head: '', wrist: '' } : frames;
     renderTouch(s, s.connected);
     el('gpu').textContent = 'GPU ' + (s.gpu ?? '—');
     el('step').textContent = String(s.frame.step);
@@ -279,6 +332,10 @@ async function post(path, data) {
                     changeView();
                 }
             }
+        }
+        else if (path === 'switch' && (await r.json()).status === 'SWITCHING') {
+            switchingSince || (switchingSince = Date.now());
+            return;
         }
         else if (path !== 'preview' && current === s) {
             // Keep input locked until the authoritative server state changes.
@@ -362,7 +419,7 @@ function renderPanel(s) {
         el(name + 'Panel').hidden = !selected;
     }
     el('assistance').hidden = !s.geometry_used;
-    el('geometryMode').textContent = s.geometry_available ? 'Simulator assistance' : s.frame.tactile ? 'Queries off' : 'Vision only';
+    el('geometryMode').textContent = s.geometry_available ? 'Simulator assistance' : 'Queries off';
     const g = s.geometry, info = el('sceneData'), f = s.frame;
     info.classList.toggle('hint', !g);
     if (g) {
@@ -373,8 +430,7 @@ function renderPanel(s) {
     }
     else
         info.textContent = s.geometry_available ?
-            'Read block, blue_plate or yellow_plate. Get grasp fills the block’s flange target without moving.' :
-            'Scene queries are off. You can still enter targets or load the current robot pose.';
+            (s.objects ?? ['block', 'blue_plate', 'yellow_plate']).join('  /  ') : 'Scene queries unavailable';
     if (f.position && f.quaternion_wxyz) {
         el('eeData').textContent = 'Flange  ' + xyz(f.position) + '\nWXYZ    ' + quatText(f.quaternion_wxyz);
     }
@@ -426,6 +482,14 @@ function review(id) {
                 quaternion_wxyz: ['qw', 'qx', 'qy', 'qz'].map(readNumber),
                 z_approach: readNumber('approach') / 1000, reference: field('reference').value };
         }
+        else if (id === 'reviewTurn') {
+            action = 'rotate_gripper';
+            params = { angle_rad: readNumber('turn') * Math.PI / 180, steps: readNumber('turnSteps') };
+            if (field('feed').validity.badInput)
+                throw Error('Invalid feed');
+            if (field('feed').value !== '')
+                params.feed_lead_m = readNumber('feed') / 1000;
+        }
         else if (id === 'reviewDelta') {
             action = 'move_delta';
             params = { dx: readNumber('dx') / 1000, dy: readNumber('dy') / 1000, dz: readNumber('dz') / 1000, coord: field('coord').value };
@@ -467,6 +531,10 @@ function confirmPlan(plan, s) {
         if (plan.flange && plan.centre)
             lines.push('Flange   ' + xyz(plan.flange), 'Center   ' + xyz(plan.centre));
     }
+    else if (plan.action === 'rotate_gripper') {
+        lines.push(titleFor(plan), 'Steps  ' + p.steps, p.feed_lead_m === undefined ? 'Rotation only' :
+            'Feed   ' + Number((1000 * p.feed_lead_m).toFixed(6)) + ' mm/rev');
+    }
     else if (plan.flange && plan.centre) {
         lines.push('Flange   ' + xyz(plan.flange), 'Center   ' + xyz(plan.centre), 'WXYZ     ' + quatText(p.quaternion_wxyz), 'Approach ' + mm(p.z_approach) + ' mm');
     }
@@ -506,6 +574,25 @@ function confirmCommand(reset) {
 btn('cancel').onclick = () => confirmDialog.close();
 btn('reset').onclick = () => confirmCommand(true);
 btn('finish').onclick = () => confirmCommand(false);
+btn('load').onclick = () => {
+    const s = current, task = field('task').value, tactile_mode = field('mode').value;
+    const seed = Number(field('seed').value);
+    if (!s || !field('seed').value || !Number.isInteger(seed) || seed < 0 || seed >= 2 ** 32) {
+        toast('Enter a seed from 0 to 4294967295');
+        return;
+    }
+    el('confirmTitle').textContent = 'Load a new episode?';
+    el('description').textContent = 'The current recording will be saved. Unfinished episodes are not scored.';
+    el('planDetails').hidden = false;
+    el('planDetails').textContent = (s.tasks?.[task] ?? task) + ' · Seed ' + seed + ' · ' + tactile_mode;
+    btn('yes').textContent = 'Load';
+    btn('yes').onclick = () => {
+        confirmDialog.close();
+        if (s.episode_id === current?.episode_id && s.frame.seq === current.frame.seq)
+            void post('switch', { task, tactile_mode, seed, command_id: crypto.randomUUID() });
+    };
+    confirmDialog.showModal();
+};
 function readPacket(buf) {
     const dv = new DataView(buf), cut = 8 + dv.getUint32(0), split = cut + dv.getUint32(4);
     const state = JSON.parse(new TextDecoder().decode(buf.slice(8, cut)));
@@ -553,12 +640,23 @@ function connect() {
         if (current)
             renderTouch(current, false);
         el('offline').textContent = e.code === 4401 ? 'Session expired. Open the new server link.' :
-            e.code === 4409 ? 'Another window has control. Retrying…' : 'Reconnecting…';
+            e.code === 4409 ? 'Another window has control. Retrying…' :
+                switchingSince ? (Date.now() - switchingSince > 960000 ? 'Startup delayed or failed. Check server logs.' : 'Loading simulation…') : 'Reconnecting…';
         if (e.code !== 4401)
             setTimeout(connect, 1500);
     };
 }
 if (!replay) {
+    const countInteraction = () => {
+        if (current && online && ws.readyState === 1)
+            ws.send(JSON.stringify({ interaction: true, episode_id: current.episode_id }));
+    };
+    document.addEventListener('click', e => {
+        if (e.target.closest('button:enabled,#swap') ||
+            (e.target.closest('#field') && current?.frame.cameras[view.primary]?.selectable))
+            countInteraction();
+    }, true);
+    document.addEventListener('change', countInteraction, true);
     key = location.hash.slice(1) || sessionStorage.getItem('capxKey') || '';
     if (key)
         sessionStorage.setItem('capxKey', key);

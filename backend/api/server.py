@@ -13,7 +13,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 import uvicorn
 
-from backend.actions.controller import Conflict, Controller, SCENE_NAMES
+from backend.actions.controller import Conflict, Controller
+from backend.tasks import LABELS, task_config
 from backend.adapters.capx import CapX
 from backend.cameras.tactile import pad_images
 from backend.recorder.episode import BASE
@@ -49,6 +50,12 @@ class Reset(Command):
     seed: int = Field(ge=0, lt=2**32)
 
 
+class Switch(Reset):
+    frame_seq: int
+    task: str
+    tactile_mode: str
+
+
 class Target(Wire):
     frame_seq: int
     camera: str = "head"
@@ -66,14 +73,14 @@ def same_origin(headers):
 
 def pack(state, frame):
     meta = json.dumps(state, allow_nan=False, separators=(",", ":")).encode()
-    cameras = frame["cameras"]
-    head = cameras["head"]["jpeg"]
+    cameras = {k:frame["cameras"][k] for k in state["frame"]["cameras"]}
+    head = cameras.get("head", {}).get("jpeg", b"")
     return b"".join((struct.pack("!II", len(meta), len(head)), meta, head,
                      cameras.get("wrist", {}).get("jpeg", b""),
                      *(image for _, image in pad_images(state, frame))))
 
 
-def create_app(ctrl, key):
+def create_app(ctrl, key, enqueue=None):
     @asynccontextmanager
     async def lifespan(_app):
         try:
@@ -125,7 +132,7 @@ def create_app(ctrl, key):
                                     "hover_m", "centre_min_m", "centre_max_m", "gripper",
                                     "gel_far_plane_mm", "close_depths_mm")}
         return dict(info, geometry_available=ctrl.allow_geometry, tactile_mode=ctrl.tactile_mode,
-                    objects=SCENE_NAMES if ctrl.allow_geometry else ())
+                    objects=ctrl.objects, grasps=ctrl.grasps, tasks=LABELS)
 
     @app.get("/api/v1/ee_pose")
     def ee_pose():
@@ -162,6 +169,10 @@ def create_app(ctrl, key):
     @app.post("/api/v1/reset", status_code=202)
     def reset(req: Reset):
         return ctrl.submit(req.model_dump(exclude_none=True), "reset")
+
+    @app.post("/api/v1/switch", status_code=202)
+    def switch(req: Switch):
+        return ctrl.switch(req.model_dump(), enqueue)
 
     @app.post("/api/v1/finish", status_code=202)
     def finish(req: Command):
@@ -215,13 +226,18 @@ def create_app(ctrl, key):
 def main():
     runtime = Path(os.environ["VISION_RUNTIME"])
     opts = json.loads((runtime / "session.json").read_text())
-    cfg = json.loads((BASE / "configs/weight_classify.json").read_text())
+    cfg = task_config(opts["task"])
     sim = CapX(runtime, opts["port"], cfg["task"], lambda f: ctrl.on_frame(f))
     ctrl = Controller(cfg, sim, BASE / "runs", gpu=opts["gpu"],
                       allow_geometry=opts.get("allow_geometry", False),
                       tactile_mode=opts.get("tactile_mode", "off"))
     ctrl.start(opts["seed"])
-    api = create_app(ctrl, (runtime / "web.key").read_text().strip())
+    def enqueue(options):
+        tmp = runtime / "switch.tmp"
+        tmp.write_text(json.dumps(options))
+        tmp.replace(runtime / "switch.json")
+
+    api = create_app(ctrl, (runtime / "web.key").read_text().strip(), enqueue)
     try:
         uvicorn.run(api, host="127.0.0.1", port=opts["web"], access_log=False,
                     ws_max_size=4096, ws_per_message_deflate=False, log_level="warning")

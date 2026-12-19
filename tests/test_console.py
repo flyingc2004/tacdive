@@ -11,13 +11,15 @@ from fastapi.testclient import TestClient
 import numpy as np
 import pytest
 
-from backend.actions.controller import Controller
+from backend.actions.controller import Conflict, Controller
 from backend.actions.geometry import back_project, motion_plan, preview_point
 from backend.api.server import create_app, pack
 from backend.adapters.capx import CapX
 from backend.cameras.stream import public_frame
 from backend.cameras.tactile import FEATURES, SIDES, decode_pads
 from backend.recorder.episode import Episode
+from backend.tasks import CLASSIFIERS, TASKS, scene_names, task_config
+from simulator.headless import native_verdict
 
 ROOT = Path(__file__).resolve().parents[1]
 CFG = json.loads((ROOT / "configs/weight_classify.json").read_text())
@@ -365,6 +367,7 @@ def test_recording_keeps_numeric_panel_and_no_arbitrary_fields(api):
 
 def test_query_only_sends_public_names_to_private_adapter():
     client=object.__new__(CapX)
+    client.task="weight_classify"
     client.rpc=lambda path,query:(path,query)
     assert client.lookup("block",True)==("/grasp_pose",{"object_name":"block","allow_ground_truth":True})
     assert client.lookup("blue_plate",False)==("/object_pose",{"object_name":"blue_plate","return_bbox_extent":True})
@@ -459,8 +462,104 @@ def test_session_and_browser_ownership(api):
 
 def test_unverified_score_is_unknown():
     client = object.__new__(CapX)
-    client.rpc = lambda path: {"completed":False,"verified":False}
+    client.rpc = lambda *args: {"completed":False,"verified":False}
     assert client.score() is None
+
+
+@pytest.mark.parametrize("task", TASKS)
+def test_switch_and_public_controls(tmp_path, task):
+    ctrl = Controller(task_config(task), Sim(), tmp_path, writer=Log, gpu=2, allow_geometry=True)
+    ctrl.start(1)
+    record, requests = ctrl.record, []
+    with TestClient(create_app(ctrl, "test-key", requests.append), headers=AUTH) as c:
+        options = dict(episode_id=ctrl.episode, frame_seq=ctrl.frame["seq"], seed=2, task=task,
+                       tactile_mode="off", command_id="switch")
+        caps = c.get(BASE+"capabilities").json()
+        assert set(caps["tasks"]) == set(TASKS) and len(TASKS) == 7
+        assert ("rotate_gripper" in caps["actions"]) == (task == "bulb_tightening")
+        assert set(caps["grasps"]) <= set(caps["objects"]) == set(scene_names(task))
+        assert c.post(BASE+"switch",json={**options,"task":"arm_shadow_piano"}).status_code == 422
+        assert c.post(BASE+"switch",json={**options,"frame_seq":-1}).status_code == 409
+        if task == "blind_pick_balls":
+            ctrl.frame["cameras"]["observer"] = dict(ctrl.frame["cameras"]["head"], jpeg=b"private-xyz")
+            state = ctrl.status()
+            assert not state["frame"]["cameras"] and not state["geometry_available"]
+            assert not caps["objects"] and not caps["grasps"]
+            packet = pack(state,ctrl.frame)
+            assert b"private-xyz" not in packet and b"test-jpeg" not in packet
+            assert c.post(BASE+"preview",json=dict(episode_id=ctrl.episode,frame_seq=ctrl.frame["seq"],
+                                                   camera="observer")).status_code == 422
+        if task not in CLASSIFIERS:
+            assert c.post(BASE+"reset",json={k:options[k] for k in ("episode_id","command_id","seed")}).status_code == 409
+        assert c.post(BASE+"switch",json=options).status_code == 202
+        if task in CLASSIFIERS:
+            wait(ctrl,"READY")
+            assert ctrl.seed == 2 and not requests
+            options.update(episode_id=ctrl.episode, frame_seq=ctrl.frame["seq"], tactile_mode="raw", command_id="mode")
+            record=ctrl.record
+            assert c.post(BASE+"switch",json=options).status_code==202
+        assert requests == [dict(task=task,seed=2,tactile_mode=options["tactile_mode"])]
+        assert record.result["reason"]=="switched" and record.result["completed"] is None
+        assert c.post(BASE+"switch",json=options).status_code==409
+
+
+def test_turn_is_explicit():
+    args = dict(angle_rad=-.25,steps=10)
+    def plan(task="bulb_tightening", **extra):
+        return motion_plan("rotate_gripper",{**args,**extra},sample(),task_config(task),None)
+    assert plan()==[("/rotate_gripper",dict(object_name="light_bulb",**args))]
+    for lead in (0,-.004,.006):
+        assert plan(feed_lead_m=lead)[0][1]["feed_lead_m"]==lead
+    for bad in (dict(task="tension_strap"),dict(steps=False),dict(steps=0),dict(feed_lead_m=np.nan),
+                dict(angle_rad=0),dict(object_name="target")):
+        with pytest.raises(ValueError):
+            plan(**bad)
+
+
+def test_blind_observer_is_only_a_host_recording(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.recorder.episode.subprocess.Popen",Mock())
+    sim=Sim()
+    sim.f["cameras"]={"observer":dict(jpeg=b"private-observer",width=640,height=480)}
+    ctrl=Controller(task_config("blind_pick_balls"),sim,tmp_path,gpu=2)
+    ctrl.start(0)
+    ctrl.close()
+    folder=tmp_path/ctrl.episode
+    assert next((folder/".frames").glob("*-observer.jpg")).read_bytes()==b"private-observer"
+    assert "observer" not in (folder/"states.jsonl").read_text()
+    assert not list((folder/".frames").glob("*-wrist.jpg"))
+
+
+def test_native_finish_and_same_pose(tmp_path):
+    task = Mock()
+    task.check_success.return_value=np.bool_(False)
+    assert native_verdict(task,"bulb_tightening")==dict(verified=True,completed=False)
+    task.finish_episode.assert_not_called()
+    native_verdict(task,"tension_strap")
+    task.finish_episode.assert_called_once()
+    task.check_success.return_value=None
+    with pytest.raises(ValueError):
+        native_verdict(task,"weight_classify")
+    sim=Sim()
+    sim.f.update(physics_step=7,time_seconds=1.)
+    ctrl=Controller(task_config("tension_strap"),sim,tmp_path,writer=Log,gpu=2)
+    ctrl.start(2)
+    for i in (1,2):
+        sim.gate.clear()
+        sim.f.update(physics_step=7+41*i,time_seconds=1.+.2*i)
+        ctrl.update_view(dict(interaction=True,episode_id=ctrl.episode))
+        args=dict(command_id=str(i),episode_id=ctrl.episode,frame_seq=ctrl.frame["seq"])
+        ctrl.submit(dict(**args,action="goto_pose",params=dict(position=[.4,0,.2],quaternion_wxyz=[0,1,0,0])))
+        with pytest.raises(Conflict):
+            ctrl.switch(dict(**args,task="weight_classify",seed=1,tactile_mode="off"),Mock())
+        sim.gate.set()
+        wait(ctrl,"READY")
+    assert sim.calls==["/move","/move"]
+    ctrl.submit(dict(episode_id=ctrl.episode,command_id="end"),"finish")
+    wait(ctrl,"FINISHED")
+    result=ctrl.record.result
+    assert result["physics_steps"]==82 and result["sim_time_s"]==.4
+    assert result["action_requests"]==result["ui_interactions"]==2
+    assert result["verified"] and result["completed"] is False
 
 
 @pytest.mark.parametrize("axis", ("dx", "dy", "dz"))

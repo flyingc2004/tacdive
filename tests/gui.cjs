@@ -38,7 +38,7 @@ async function main(){
     await p.evaluate(()=>window.show({}));
     assert.match(await p.innerText('#log'),/Actual \+51.0 mm/);
     assert.match(await p.innerText('#log'),/Opening 4\.6%/);
-    assert.deepEqual(await p.locator('#panels button').allTextContents(),['Move','Pose','Gripper']);
+    assert.deepEqual(await p.locator('#panels button:visible').allTextContents(),['Move','Pose','Gripper']);
     assert.equal(await p.innerText('#panels [aria-pressed=true]'),'Move');
     for(const panel of ['jog','delta','move']){
       await p.evaluate(panel=>window.show({view:{...window.data.view,panel,form:{dy:-2.5,coord:'ee'}}}),panel);
@@ -227,6 +227,26 @@ async function main(){
     assert.equal(await p.innerText('#rightDepth'),'—');
     assert.deepEqual(await p.evaluate(()=>window.showTouch('off')),cameras);
     assert(await p.isHidden('#touch'));
+    await p.evaluate(()=>window.show({task:'bulb_tightening',tasks:{bulb_tightening:'Bulb',blind_pick_balls:'Blind box'},
+      objects:['light_bulb'],grasps:['light_bulb'],geometry_used:true}));
+    await p.click('#turnTab');
+    await p.fill('#turn','-90');await p.fill('#turnSteps','12');await p.click('#reviewTurn');
+    assert.deepEqual((await last()).params,{angle_rad:-Math.PI/2,steps:12});
+    await p.fill('#feed','-2.5');await p.click('#reviewTurn');
+    assert.equal((await last()).params.feed_lead_m,-.0025);
+    await p.selectOption('#task','blind_pick_balls');await p.selectOption('#mode','features');
+    await p.fill('#seed','0');await p.click('#load');await p.click('#yes');
+    const load=await last();
+    assert.equal(load.endpoint,'switch');assert.equal(load.task,'blind_pick_balls');
+    assert.equal(load.seed,0);assert.equal(load.tactile_mode,'features');
+    await p.evaluate(()=>window.show({task:'blind_pick_balls',geometry_available:false,objects:[],grasps:[],
+      frame:{...window.data.frame,cameras:{}},request:{box_center_m:[.4,.1],bowl_center_m:[.49,-.34]}}));
+    assert.equal(await p.getAttribute('#primary','src'),null);
+    assert.equal(await p.getAttribute('#secondary','src'),null);
+    assert(await p.isHidden('#swap'));assert(await p.isHidden('#turnTab'));
+    assert.match(await p.innerText('#bounds'),/490 \/ -340/);
+    await p.evaluate(()=>window.show({status:'EXECUTING'}));
+    assert(await p.isDisabled('#load'));
     assert.deepEqual(errors,[]);
     console.log('Offline controls passed, including movement, legacy views, pose, gripper, cameras, tactile modes and locks.');
   }finally{await browser.close()}

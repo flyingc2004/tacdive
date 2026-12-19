@@ -13,12 +13,13 @@ from backend.actions.geometry import centre_at, delta_target, motion_plan, previ
 from backend.cameras.stream import public_frame
 from backend.cameras.tactile import MODES
 from backend.recorder.episode import Episode
+from backend.tasks import CLASSIFIERS, LABELS, TASKS, scene_names
 
 log = logging.getLogger(__name__)
 ID = re.compile(r"[a-zA-Z0-9_-]{1,80}")
-SCENE_NAMES = ("block", "blue_plate", "yellow_plate")
 NUMERIC_FIELDS = {"px", "py", "pz", "qw", "qx", "qy", "qz", "approach",
-                  "dx", "dy", "dz", "drx", "dry", "drz", "opening", "threshold"}
+                  "dx", "dy", "dz", "drx", "dry", "drz", "opening", "threshold",
+                  "turn", "turnSteps", "feed"}
 
 
 class Conflict(Exception):
@@ -32,7 +33,7 @@ class Controller:
             raise ValueError("Unknown tactile display mode")
         self.tactile_mode = tactile_mode
         self.gpu = gpu
-        self.allow_geometry = allow_geometry
+        self.allow_geometry = allow_geometry and bool(scene_names(cfg["task"]))
         self.cfg, self.sim = cfg, adapter
         self.root, self.writer = Path(run_root), writer
         self.lock = threading.RLock()
@@ -45,6 +46,14 @@ class Controller:
         self.commands = 0
         self.view = {"primary": "head", "step": 5, "angle": 5,
                      "depth": cfg["gripper"]["force_threshold"]}
+
+    @property
+    def objects(self):
+        return scene_names(self.cfg["task"]) if self.allow_geometry else ()
+
+    @property
+    def grasps(self):
+        return scene_names(self.cfg["task"], True) if self.allow_geometry else ()
 
     def start(self, seed):
         self.sim.check()
@@ -61,6 +70,9 @@ class Controller:
                 raise RuntimeError("Incomplete initial GelSight frame for " + self.tactile_mode)
         self.episode = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4)
         self.frame, self.seed, self.start_step = frame, seed, frame["step"]
+        self.physics_origin = frame.get("physics_step")
+        self.time_origin = frame.get("time_seconds")
+        self.action_requests = self.ui_interactions = 0
         self.start_time = time.monotonic()
         self.state, self.pick, self.pending, self.note = "READY", None, None, ""
         self.commands = 0
@@ -72,6 +84,7 @@ class Controller:
             "episode_id": self.episode, "seed": seed, "gpu": self.gpu, "task": self.cfg["task"],
             "geometry_available": self.allow_geometry, "tactile_mode": self.tactile_mode,
             "settings": self.cfg, "dt": frame["dt"], "render_stride": frame["stride"],
+            "request": getattr(self.sim, "request", None), "physics_start": self.physics_origin,
             "start_step": self.start_step, "step_limit": self.sim.limit,
             "video": "10 fps, gaps above two seconds shortened",
         })
@@ -79,15 +92,24 @@ class Controller:
 
     def status(self):
         with self.lock:
+            public = public_frame(self.frame, self.tactile_mode)
+            public["cameras"] = {k:v for k,v in public["cameras"].items() if k in self.cfg["cameras"]}
+            step, stamp = self.frame.get("physics_step"), self.frame.get("time_seconds")
+            elapsed = (stamp - self.time_origin if stamp is not None and self.time_origin is not None
+                       else (self.frame["step"]-self.start_step)*self.frame["dt"])
             return {
+                "tasks": LABELS, "goal": TASKS[self.cfg["task"]][1],
+                "objects": self.objects, "grasps": self.grasps, "request": getattr(self.sim, "request", None),
                 "episode_id": self.episode, "task": self.cfg["task"], "seed": self.seed, "gpu": self.gpu,
                 "status": self.state, "revision": self.revision, "note": self.note,
                 "connected": self.sim.stream.connected, "command_count": self.commands,
                 "tactile_mode": self.tactile_mode,
-                "frame": public_frame(self.frame, self.tactile_mode), "preview": self.pick,
+                "frame": public, "preview": self.pick,
                 "geometry_available": self.allow_geometry, "geometry_used": self.geometry_used,
                 "geometry": self.geometry,
-                "sim_time_s": round((self.frame["step"]-self.start_step)*self.frame["dt"], 4),
+                "action_requests": self.action_requests, "ui_interactions": self.ui_interactions,
+                "physics_steps": step-self.physics_origin if step is not None and self.physics_origin is not None else None,
+                "sim_time_s": round(elapsed, 4),
                 "pending": self.pending, "history": self.history[-6:][::-1],
                 "view": self.view.copy()
             }
@@ -114,6 +136,8 @@ class Controller:
     def preview(self, args):
         with self.lock:
             self.check_frame(args)
+            if not args.get("clear") and args["camera"] not in self.cfg["cameras"]:
+                raise ValueError("Camera unavailable")
             if args.get("frame_seq") != self.frame["seq"]:
                 raise Conflict("Frame changed")
             self.pick = None
@@ -131,8 +155,8 @@ class Controller:
             name = args["object_name"]
             if not self.allow_geometry:
                 raise Conflict("Geometry disabled for this session")
-            if name not in SCENE_NAMES or (grasp and name != "block"):
-                raise ValueError("Use block for grasp, or a public object name for pose")
+            if name not in (self.grasps if grasp else self.objects):
+                raise ValueError("Unsupported object for this query")
             frame = self.frame
         # No motion or physics steps. Do not block the stream on a slow query.
         try:
@@ -152,7 +176,7 @@ class Controller:
         with self.lock:
             self.check_frame(args)
             name, params = args["action"], args["params"]
-            if name not in {"goto_pose", "move_delta", "open_gripper", "close_gripper"}:
+            if name not in {"goto_pose", "move_delta", "open_gripper", "close_gripper", "rotate_gripper"}:
                 raise ValueError("Unsupported numeric command")
             route, body = motion_plan(name, params, self.frame, self.cfg, None)[0]
             result = {"frame_seq": self.frame["seq"], "action": name, "params": params}
@@ -168,25 +192,55 @@ class Controller:
 
     def update_view(self, args):
         with self.lock:
+            if "interaction" in args:
+                if (args["interaction"] is True and args.get("episode_id") == self.episode
+                        and not self.record.closed):
+                    self.ui_interactions += 1
+                return
             depth = args.get("depth", self.view["depth"])
             panel = args.get("panel", "move")
             if panel in ("jog", "delta"):
                 panel = "move"
-            if (args.get("primary") in self.cfg["cameras"] and args.get("step") in self.cfg["steps_mm"]
+            if (args.get("primary") in (self.cfg["cameras"] or ["head"]) and args.get("step") in self.cfg["steps_mm"]
                     and args.get("angle") in self.cfg["angles_deg"]
-                    and depth in self.cfg["close_depths_mm"] and panel in ("move", "pose", "grip")):
+                    and depth in self.cfg["close_depths_mm"] and (panel in ("move", "pose", "grip")
+                    or (panel == "turn" and self.cfg["task"] == "bulb_tightening"))):
                 form = args.get("form", {})
                 if not isinstance(form, dict):
                     return
                 saved = {k:v for k,v in form.items() if k in NUMERIC_FIELDS
                          and type(v) in (float, int) and -10000 <= v <= 10000}
                 for k, choices in (("reference", ("flange", "centre")), ("coord", ("world", "ee")),
-                                   ("object", SCENE_NAMES)):
+                                   ("object", scene_names(self.cfg["task"]))):
                     if form.get(k) in choices:
                         saved[k] = form[k]
                 self.view = {"primary": args["primary"], "step": args["step"],
                              "angle": args["angle"], "depth": depth, "panel": panel, "form": saved}
                 self.changed()
+
+    def switch(self, args, enqueue):
+        """Only the session owner may replace Kit. Never reset across a live motion."""
+        with self.lock:
+            task, mode, seed = args["task"], args["tactile_mode"], args["seed"]
+            if (task not in TASKS or mode not in MODES or not ID.fullmatch(args["command_id"])
+                    or type(seed) is not int or not 0 <= seed < 2**32):
+                raise ValueError("Invalid session options")
+            if (args["episode_id"] != self.episode or args["frame_seq"] != self.frame["seq"]
+                    or self.state not in ("READY", "FINISHED") or not self.sim.stream.connected):
+                raise Conflict("Episode changed or busy")
+            if task == self.cfg["task"] and mode == self.tactile_mode and task in CLASSIFIERS:
+                return self.submit({k: args[k] for k in ("episode_id", "frame_seq", "command_id", "seed")}, "reset")
+            if enqueue is None:
+                raise Conflict("No session owner")
+            prior, self.state = self.state, "SWITCHING"
+            try:
+                enqueue(dict(task=task, seed=seed, tactile_mode=mode))
+            except Exception:
+                self.state = prior
+                raise
+            self.changed()
+            self.finalize("switched")
+            return {"status": self.state, "command_id": args["command_id"]}
 
     def submit(self, args, special=None):
         cmd = args["command_id"]
@@ -204,6 +258,8 @@ class Controller:
                     raise Conflict("Cannot reset this episode")
                 if type(args.get("seed")) is not int or not 0 <= args["seed"] < 2**32:
                     raise ValueError("Seed out of range")
+                if self.cfg["task"] not in CLASSIFIERS and args["seed"] != self.seed:
+                    raise Conflict("Use Load to change this task's seed")
             elif special == "reconcile":
                 if args.get("episode_id") != self.episode or self.state != "UNKNOWN":
                     raise Conflict("No interrupted command")
@@ -255,6 +311,8 @@ class Controller:
                 self.sim.check()
                 frame = self.sim.sync()
             for route, body in plan:
+                with self.lock:
+                    self.action_requests += 1
                 ok, frame = self.sim.execute(route, body)
                 count += 1
                 if not ok:
@@ -263,17 +321,6 @@ class Controller:
                 if route == "/move":
                     distance = np.linalg.norm(np.subtract(frame["position"], body["position"]))
                     angle = (quat(frame["quaternion_wxyz"]).inv() * quat(body["quaternion_wxyz"])).magnitude()
-                    # A long horizontal stroke can end a few mm short. Only
-                    # refine an acknowledged segment with a fresh measured
-                    # pose, before descending. Never repeat a failed command.
-                    if name == "move_to_point" and .004 < distance <= .015 and angle <= .06:
-                        ok, frame = self.sim.execute("/move", body)
-                        count += 1
-                        distance = np.linalg.norm(np.subtract(frame["position"], body["position"]))
-                        angle = (quat(frame["quaternion_wxyz"]).inv() * quat(body["quaternion_wxyz"])).magnitude()
-                        if not ok:
-                            error = "Waypoint refinement incomplete"
-                            break
                     if distance > .006 or angle > .06:
                         ok, error = False, "Target missed. Check actual pose"
                         break
@@ -326,6 +373,9 @@ class Controller:
         verdict = None
         try:
             verdict = self.sim.score()
+            frame = self.sim.sync()
+            with self.lock:
+                self.frame = frame
         except Exception:
             log.exception("No verified verdict")
         with self.lock:
@@ -337,12 +387,15 @@ class Controller:
 
     def finalize(self, reason, verdict=None):
         if self.record and not self.record.closed:
+            state = self.status()
             self.record.close({"episode_id": self.episode, "task": self.cfg["task"],
+                               "gpu": self.gpu, "physics_steps": state["physics_steps"],
+                               "action_requests": self.action_requests, "ui_interactions": self.ui_interactions,
                                "geometry_used": self.geometry_used, "tactile_mode": self.tactile_mode,
                                "seed": self.seed, "reason": reason, "verified": verdict is not None,
                                "completed": verdict, "command_count": self.commands,
                                "wall_time_s": round(time.monotonic()-self.start_time, 4),
-                               "sim_time_s": self.status()["sim_time_s"]})
+                               "sim_time_s": state["sim_time_s"]})
 
     def close(self):
         with self.lock:

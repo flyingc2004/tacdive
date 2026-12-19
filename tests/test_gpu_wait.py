@@ -7,6 +7,33 @@ import pytest
 from scripts import session
 
 
+def test_idle_only_rejects_training_rendering_and_missing_samples(monkeypatch):
+    sample = ("0,GPU-a,47000,100,0\n1,GPU-b,40000,7500,0\n2,GPU-c,48000,32,90\n"
+              "3,GPU-d,48000,25,N/A\n4,GPU-e,48200,24,0")
+    read = Mock(side_effect=[sample, "GPU-a\n", sample, "GPU-a\nGPU-e\n",
+                             sample, "GPU-a\n", sample, "GPU-a\n", sample, "GPU-a\n"])
+    monkeypatch.setattr(session, "stopping", False)
+    monkeypatch.setattr(session.subprocess, "check_output", read)
+    monkeypatch.setattr(session.time, "sleep", Mock())
+    assert session.wait_for_gpu("auto", 10, idle_only=True) == 4
+    assert read.call_count == 10
+
+
+def test_switch_keeps_web_link_and_rotates_sim_key(tmp_path):
+    opts = dict(web=8766, port=8126, seed=1, task="weight_classify", tactile_mode="off")
+    for name in ("web.key", "internal.key", "server.log", "web.log", "sim.pid", "rgb.sock"):
+        (tmp_path / name).write_text("prior")
+    change = dict(task="bulb_tightening", seed=2, tactile_mode="features")
+    (tmp_path / "switch.json").write_text(json.dumps(change))
+    session.rotate_session(tmp_path,opts)
+    assert opts == dict(web=8766,port=8126,**change)
+    assert (tmp_path / "web.key").read_text()=="prior"
+    assert (tmp_path / "internal.key").read_text()!="prior"
+    assert next(tmp_path.glob("previous-*/server.log")).read_text()=="prior"
+    for name in ("switch.json", "sim.pid", "rgb.sock"):
+        assert not (tmp_path / name).exists()
+
+
 @pytest.mark.parametrize("gpu", range(8))
 def test_wait_rechecks_free_memory_on_selected_gpu(monkeypatch, gpu):
     minimum = session.START_FREE_MIB

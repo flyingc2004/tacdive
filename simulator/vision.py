@@ -19,7 +19,10 @@ def capture_pads(server):
     (which may render), the full observation, or the calibration logger.
     """
     task = server._TASK
-    fields = task._tactile_manager.get_observations(["rgb_marker", "depth", "marker"])
+    if getattr(server, "_TASK_NAME", None) == "blind_pick_balls":
+        fields = task._get_observations()["tactile"]
+    else:
+        fields = task._tactile_manager.get_observations(["rgb_marker", "depth", "marker"])
     # _sim_reset replaces these references after every reset.
     refs = server._MARKER_REFERENCE or {}
     pads = {}
@@ -56,14 +59,28 @@ class VisionTap:
     def attach(self):
         task = self.task = self.server._TASK
         self.native_render = task._update_render
-        self.tick = float(task.physics_dt) * int(task.cfg.decimation)
-        if os.environ.get("VISION_NATIVE_RENDER") == "1":
-            self.stride = int(task.cfg.render_frequency)
-        else:
-            self.stride = max(1, round(0.05 / self.tick))
-            task.cfg.render_frequency = self.stride
-        task._update_render = self.render
+        self.blind = self.server._TASK_NAME == "blind_pick_balls"
         self.last_step = -1
+        if self.blind:
+            self.tick = float(task.cfg.physics_dt)
+            self.stride = max(1, round(0.05 / self.tick))
+            # Gym publishes this callback after stepping. The observer is never
+            # a public camera, even if it was enabled in the serving profile.
+            previous = getattr(task.task, "on_frame", None)
+            def on_frame(obs):
+                if previous:
+                    previous(obs)
+                if task.step_count - self.last_step >= self.stride:
+                    self.render()
+            task.task.on_frame = on_frame
+        else:
+            self.tick = float(task.physics_dt) * int(task.cfg.decimation)
+            if os.environ.get("VISION_NATIVE_RENDER") == "1":
+                self.stride = int(task.cfg.render_frequency)
+            else:
+                self.stride = max(1, round(0.05 / self.tick))
+                task.cfg.render_frequency = self.stride
+            task._update_render = self.render
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.bind(self.path)
         os.chmod(self.path, 0o600)
@@ -85,7 +102,7 @@ class VisionTap:
 
     def sync(self):
         # Only called via _run_on_main or by init_task. Do not step physics.
-        if int(self.task.last_render) != int(self.task.step_count):
+        if self.blind or int(self.task.last_render) != int(self.task.step_count):
             self.native_render()
         return self.capture(True)
 
@@ -99,11 +116,17 @@ class VisionTap:
             "seq": self.seq + 1, "step": step, "dt": self.tick, "stride": self.stride,
             "wall": time.time(), "boundary": boundary,
             "position": np.asarray(pose.p).tolist(), "quaternion_wxyz": np.asarray(pose.q).tolist(),
-            "centre": np.asarray(centre.p).tolist(), "grip": float(arm.get_gripper_percentage()),
+            "centre": np.asarray(centre.p).tolist(),
+            "grip": (float(arm.get_gripper_qpos()/arm.gripper_percent2qpos(1.))
+                     if self.blind else float(arm.get_gripper_percentage())),
+            **self.server._physics_sample(),
             "base": robot.root_link_pos_w[0].detach().cpu().tolist(),
             "base_q": robot.root_link_quat_w[0].detach().cpu().tolist(), "cameras": {},
         }
-        for name in ("head", "wrist"):
+        if self.blind and task._last_frame is not None:
+            rgb = self.server._rgb_to_uint8(task._last_frame).copy()
+            data["cameras"]["observer"] = {"rgb": rgb, "width": rgb.shape[1], "height": rgb.shape[0]}
+        for name in (() if self.blind else ("head", "wrist")):
             camera = task._camera_manager.cameras.get(name)
             if camera is None:
                 continue
@@ -118,7 +141,7 @@ class VisionTap:
                 if depth is not None and tuple(depth.shape) == rgb.shape[:2]:
                     view.update(meta, depth=depth.float().cpu().numpy().astype("<f4", copy=False).tobytes())
             data["cameras"][name] = view
-        if "head" not in data["cameras"]:
+        if not self.blind and "head" not in data["cameras"]:
             raise ValueError("Main camera missing")
         if self.tactile:
             try:

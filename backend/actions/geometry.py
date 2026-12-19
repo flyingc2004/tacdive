@@ -156,6 +156,20 @@ def motion_plan(name, args, frame, cfg, pick):
         if p[2] < .01:
             raise ValueError("Flange below limit")
         return [("/move_delta", body)]
+    if name == "rotate_gripper":
+        only("angle_rad", "steps", "feed_lead_m")
+        angle, steps = number("angle_rad"), args.get("steps")
+        if not 0 < abs(angle) <= 2*np.pi or type(steps) is not int or not 1 <= steps <= 800:
+            raise ValueError("Enter a nonzero turn up to 360 degrees and 1-800 integer steps")
+        body = {"object_name": "light_bulb", "angle_rad": angle, "steps": steps}
+        # An omitted lead requests a plain rotation. Zero explicitly requests servo mode.
+        if "feed_lead_m" in args:
+            lead = number("feed_lead_m")
+            if abs(lead) > .1:
+                raise ValueError("Feed limited to 100 mm per revolution")
+            check_centre(here - [0, 0, abs(angle)*lead/(2*np.pi)], cfg)
+            body["feed_lead_m"] = lead
+        return [("/rotate_gripper", body)]
     if name == "rotate_ee":
         only("axis", "angle_rad")
         axis, angle = args.get("axis"), number("angle_rad")

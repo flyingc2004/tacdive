@@ -1,4 +1,4 @@
-"""Store only the operator's view. Video export runs outside the control path."""
+"""Record public states and local camera files. Video export runs outside the control path."""
 import json
 import os
 from pathlib import Path

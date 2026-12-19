@@ -50,7 +50,7 @@ def public_frame(frame, tactile_mode="off"):
         "cameras": {k: {"width": v["width"], "height": v["height"],
                         "selectable": all(v.get(field) is not None for field in
                                           ("depth", "intrinsics", "pos_w", "quat_w_ros"))}
-                    for k, v in frame["cameras"].items()}
+                    for k, v in frame["cameras"].items() if k in ("head", "wrist")}
     }
 
 

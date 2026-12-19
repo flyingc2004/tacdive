@@ -16,6 +16,9 @@ import time
 import requests
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from backend.tasks import TASKS
+
 ACTIVE = ROOT / ".runtime/owner.json"
 LOCAL = "127.0.0.1"
 stopping = False
@@ -78,7 +81,7 @@ def shutdown(child, grace):
             child.wait()
 
 
-def ready(child, port, path, headers, timeout, runtime):
+def ready(child, port, path, headers, timeout, runtime, task):
     http = requests.Session()
     http.trust_env = False
     deadline = time.monotonic() + timeout
@@ -87,7 +90,7 @@ def ready(child, port, path, headers, timeout, runtime):
             raise SystemExit(f"Service exited ({child.returncode}). Check logs in {runtime}")
         try:
             res = http.get(f"http://{LOCAL}:{port}{path}", headers=headers, timeout=3)
-            if res.status_code == 200 and res.json()["task"] == "weight_classify":
+            if res.status_code == 200 and res.json().get("task") == task:
                 return
         except requests.RequestException:
             pass
@@ -128,19 +131,43 @@ def gpu_memory(gpu):
     return free
 
 
+def idle_gpu_memory():
+    """Exclude compute jobs even when idle; tolerate a small display context."""
+    cards = subprocess.check_output(
+        ["nvidia-smi", "--query-gpu=index,uuid,memory.free,memory.used,utilization.gpu",
+         "--format=csv,noheader,nounits"], timeout=10, text=True)
+    busy = subprocess.check_output(
+        ["nvidia-smi", "--query-compute-apps=gpu_uuid", "--format=csv,noheader"],
+        timeout=10, text=True)
+    active = {line.strip() for line in busy.splitlines() if line.strip()}
+    if any(not uuid.startswith("GPU-") for uuid in active):
+        return {}
+    free = {}
+    for line in cards.splitlines():
+        try:
+            index, uuid, available, used, util = map(str.strip, line.split(","))
+            index, available, used, util = map(int, (index, available, used, util))
+        except ValueError:
+            continue
+        if (index in GPUS and uuid.startswith("GPU-") and uuid not in active
+                and 0 <= used <= 512 and 0 <= util <= 5):
+            free[index] = available
+    return free
+
+
 def write_atomic(path, text):
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text)
     tmp.replace(path)
 
 
-def wait_for_gpu(gpu, stable_seconds=10, status=None):
+def wait_for_gpu(gpu, stable_seconds=10, status=None, idle_only=False):
     """Check all candidates in one poll, with a separate streak for each physical GPU."""
     consecutive = {}
     next_notice = 0
     while not stopping:
         try:
-            free = gpu_memory(gpu)
+            free = idle_gpu_memory() if idle_only else gpu_memory(gpu)
         except subprocess.SubprocessError as exc:
             if gpu != "auto":
                 raise SystemExit(f"Cannot read GPU {gpu} memory. Simulation not started.") from exc
@@ -156,7 +183,8 @@ def wait_for_gpu(gpu, stable_seconds=10, status=None):
             print(f"GPU {selected} has {free[selected]} MiB free. Starting Isaac Sim.", flush=True)
             return selected
         devices = GPUS if gpu == "auto" else [gpu]
-        details = " ".join(f"{i}={free.get(i, 'N/A')}" for i in devices)
+        missing = "busy/unavailable" if idle_only else "N/A"
+        details = " ".join(f"{i}={free.get(i, missing)}" for i in devices)
         message = (f"Waiting for GPU {'0-7' if gpu == 'auto' else gpu}: {details} MiB free. "
                    f"Need {START_FREE_MIB} MiB for {stable_seconds} seconds. Ctrl+C cancels.")
         if status:
@@ -180,6 +208,23 @@ def check_ports(args):
                 raise SystemExit(f"Port {p} unavailable. Existing sessions were left alone.")
 
 
+def rotate_session(runtime, opts):
+    change = json.loads((runtime / "switch.json").read_text())
+    task, seed, mode = change["task"], change["seed"], change["tactile_mode"]
+    if task not in TASKS or mode not in ("off", "raw", "features") or type(seed) is not int or not 0 <= seed < 2**32:
+        raise SystemExit("Invalid switch request")
+    archive = runtime / f"previous-{time.time_ns()}"
+    archive.mkdir()
+    for name in ("session.json", "server.log", "web.log", "actions.private", "calibration.private",
+                 "tacex.json", "switch.json", "recordings", "frames"):
+        if (runtime / name).exists():
+            (runtime / name).rename(archive / name)
+    for name in ("sim.pid", "rgb.sock"):
+        (runtime / name).unlink(missing_ok=True)
+    (runtime / "internal.key").write_text(secrets.token_urlsafe(32))
+    opts.update(task=task, seed=seed, tactile_mode=mode)
+
+
 def start(args):
     os.umask(0o077)
     ACTIVE.parent.mkdir(exist_ok=True, mode=0o700)
@@ -198,7 +243,7 @@ def start(args):
     runtime = Path(tempfile.mkdtemp(dir="/tmp", prefix="capx-vision."))
     print("Local logs:", runtime)
     opts = dict(port=args.port, web=args.web, seed=args.seed, gpu=args.gpu, gpu_request=args.gpu, dir=str(runtime),
-                allow_geometry=not args.vision_only, tactile_mode=args.tactile,
+                allow_geometry=not args.vision_only, tactile_mode=args.tactile, task=getattr(args, "task", "weight_classify"),
                 pid=os.getpid(), start=boot_id(os.getpid()))
     def set_gpu(gpu):
         opts["gpu"] = gpu
@@ -216,26 +261,28 @@ def start(args):
     try:
         env = dict(os.environ, VISION_RUNTIME=str(runtime),
                    VISION_ALLOW_GEOMETRY="0" if args.vision_only else "1",
-                   VISION_TACTILE="0" if args.tactile == "off" else "1",
                    VISION_NATIVE_RENDER="1" if args.native_render else "0",
                    VISION_SKILLOPT_KIT="1" if args.skillopt_kit else "0")
         gpu = args.gpu
         auto = gpu == "auto"
         log = runtime / "server.log"
-        while True:
+        while not stopping:
+            env.update(TACDIVE_TASK=opts["task"], VISION_TACTILE="0" if opts["tactile_mode"] == "off" else "1")
             if auto or args.wait_gpu:
                 (runtime/"waiting-gpu").touch()
-                gpu = wait_for_gpu(args.gpu, args.gpu_stable_seconds, runtime / "gpu-status")
+                gpu = wait_for_gpu(args.gpu, args.gpu_stable_seconds, runtime / "gpu-status",
+                                   idle_only=getattr(args, "idle_only", False))
                 check_ports(args)
                 set_gpu(gpu)
                 (runtime/"waiting-gpu").unlink()
             if stopping:
                 raise SystemExit("Cancelled before starting Isaac Sim.")
-            sim = spawn(["./scripts/simulator.sh", str(runtime), str(args.port), str(args.seed), str(gpu)],
+            print("Starting", opts["task"], "seed", opts["seed"], opts["tactile_mode"], flush=True)
+            sim = spawn(["./scripts/simulator.sh", str(runtime), str(args.port), str(opts["seed"]), str(gpu)],
                         log, env)
             try:
-                ready(sim, args.port, "/health", {"X-Sim-Key": (runtime/"internal.key").read_text()}, 900, runtime)
-                break
+                ready(sim, args.port, "/health", {"X-Sim-Key": (runtime/"internal.key").read_text()},
+                      900, runtime, opts["task"])
             except SystemExit:
                 # Memory can be taken between selection and Kit startup. Only
                 # retry an exited simulator before the web session exists.
@@ -247,18 +294,27 @@ def start(args):
                 (runtime / "rgb.sock").unlink(missing_ok=True)
                 set_gpu("auto")
                 print(f"GPU {gpu} ran out of memory during startup. Resuming GPU search.", flush=True)
-        verify_gpu(runtime, sim.pid, gpu)
-        web = spawn([sys.executable, "-u", "-m", "backend.api.server"], runtime/"web.log", env)
-        ready(web, args.web, "/api/v1/state", {"Authorization":"Bearer "+(runtime/"web.key").read_text()},
-              60, runtime)
-        (runtime/"ready").touch()
-        print("Tactile display:", args.tactile)
-        show_url(runtime, args.web)
-        print("Ctrl+C closes both processes.")
-        while not stopping:
-            if sim.poll() is not None or web.poll() is not None:
-                raise SystemExit(f"Service stopped. Check logs in {runtime}.")
-            time.sleep(.4)
+                continue
+            verify_gpu(runtime, sim.pid, gpu)
+            web = spawn([sys.executable, "-u", "-m", "backend.api.server"], runtime/"web.log", env)
+            ready(web, args.web, "/api/v1/state", {"Authorization":"Bearer "+(runtime/"web.key").read_text()},
+                  60, runtime, opts["task"])
+            (runtime/"ready").touch()
+            show_url(runtime, args.web)
+            print("Ctrl+C closes both processes.")
+            while not stopping and not (runtime/"switch.json").exists():
+                if sim.poll() is not None or web.poll() is not None:
+                    raise SystemExit(f"Service stopped. Check logs in {runtime}.")
+                time.sleep(.4)
+            if stopping:
+                break
+            (runtime/"ready").unlink(missing_ok=True)
+            # Uvicorn drains the accepted switch and closes the episode before Kit stops.
+            shutdown(web, 20)
+            shutdown(sim, 30)
+            rotate_session(runtime, opts)
+            set_gpu(args.gpu)
+            check_ports(args)
     finally:
         shutdown(web, 20)
         shutdown(sim, 30)
@@ -270,7 +326,7 @@ def start(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("job", choices=["start", "status", "stop"])
-    parser.add_argument("--task", default="weight_classify", choices=["weight_classify"])
+    parser.add_argument("--task", default="weight_classify", choices=tuple(TASKS))
     parser.add_argument("--gpu", default="auto", choices=["auto", *GPUS],
                         type=lambda s: s if s == "auto" else int(s),
                         help="Wait for any GPU 0-7 (default), or select a physical GPU")
@@ -284,6 +340,8 @@ if __name__ == "__main__":
                              "or images + depth + CaP-X features. Does not change grasp control.")
     parser.add_argument("--wait-gpu", action="store_true",
                         help="Check for at least 11 GiB free on the selected GPU every 5 seconds")
+    parser.add_argument("--idle-only", action="store_true",
+                        help="With --gpu auto, require no compute jobs, <=512 MiB used and <=5%% utilization")
     parser.add_argument("--gpu-stable-seconds", type=int, choices=(10, 30, 60, 120),
                         help="Required continuous headroom (default: auto 60s, fixed GPU with --wait-gpu 10s)")
     parser.add_argument("--native-render", action="store_true",
@@ -292,6 +350,8 @@ if __name__ == "__main__":
                         help="Use the SkillOpt camera kit and viewport with livestream disabled")
     args = parser.parse_args()
     if args.job == "start":
+        if args.idle_only and args.gpu != "auto":
+            parser.error("--idle-only requires --gpu auto")
         if args.gpu_stable_seconds is None:
             args.gpu_stable_seconds = 60 if args.gpu == "auto" else 10
         start(args)

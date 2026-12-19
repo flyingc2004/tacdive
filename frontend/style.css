@@ -3,17 +3,24 @@
 body{margin:0;background:var(--bg);color:#eff3fa;font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;overflow:hidden}
 #screen{width:1440px;height:900px;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scale(var(--scale,1));padding:0 24px 24px;user-select:none}
 [hidden]{display:none!important}
-header,.brand,.legend,.legend span,.telemetry,.telemetry span,.row,.target,.source,.buttons,.step,h2,button,.segments,#phase{display:flex;align-items:center}
-header{height:83px;gap:23px;padding:0 3px}
-.brand{font-weight:730;letter-spacing:-1px;font-size:29px;gap:12px}
+header,.brand,.telemetry,.telemetry span,.row,.target,.source,.buttons,.step,h2,button,.segments,#phase{display:flex;align-items:center}
+header{height:83px;gap:17px;padding:0 3px}
+.brand{font-weight:730;font-size:27px;gap:10px}
 .brand svg{color:var(--a)}
 .divider{height:29px;width:1px;background:#343c47}
-.task{font-size:21px;letter-spacing:-.45px;font-weight:590}
-.legend{gap:16px;color:#b9c3d1;font-size:14px}
-.legend span{gap:7px}
-.legend i{height:10px;width:10px;border-radius:3px}
-.blue{background:#35cce1}.yellow{background:#f4d84b}
-.telemetry{gap:25px;margin-left:auto;color:#b8c2cf;font-size:15px;font-weight:530}
+#session{display:flex;align-items:flex-end;gap:8px}
+#session label{display:grid;gap:4px;color:#b8c2cf;font-size:13px}
+#session :is(select,input,button){height:34px;padding:0 9px;font-size:14px;border-radius:6px}
+#session :is(select,input){background:var(--panel);color:#eff3fa;border:1px solid #3c485b}
+#task{width:137px}
+#seed{width:112px;font-family:var(--mono);user-select:text;appearance:textfield}
+#seed::-webkit-inner-spin-button{appearance:none}
+#mode{width:104px}
+#load{color:var(--a);background:#193d36;border-color:#347765;min-width:64px}
+.mission{min-width:0;font-size:14px;line-height:1.45}
+#activeTask{font-size:13px;font-weight:500;color:var(--muted)}
+#goal{max-width:355px}
+.telemetry{gap:15px;margin-left:auto;color:#b8c2cf;font-size:14px;font-weight:530;white-space:nowrap}
 .telemetry span{gap:9px}
 .telemetry b{font-weight:500}
 #connection i,#phase:before,.statusdot{background:currentColor;display:inline-block;border-radius:50%;width:8px;height:8px}
@@ -26,6 +33,14 @@ header{height:83px;gap:23px;padding:0 3px}
 .camera{position:relative;isolation:isolate;background:#090c11}
 #field{height:510px;cursor:crosshair}
 #field.stale{cursor:wait}
+#field.blind{cursor:default}
+#blindView{position:absolute;inset:0;display:grid;place-content:center;background:#10161c}
+#blindView h2{font-size:24px}
+#bounds{display:grid;grid-template-columns:auto auto;gap:14px 42px;border-top:1px solid var(--line);padding-top:20px}
+#bounds dt{color:var(--muted)}
+#bounds dd{margin:0;text-align:right;font:16px var(--mono)}
+.visual.single .lower{grid-template-columns:1fr;grid-template-rows:1fr}
+.visual.single.sensing .log{align-self:stretch}
 img{width:100%;height:100%;display:block;object-fit:contain;pointer-events:none}
 img:not([src]){opacity:0}
 .source,.step,.swap{position:absolute;gap:8px;border-radius:9px;color:#fbfcfe;top:16px;left:16px;background:#10151de8;font-size:15px;font-weight:540;line-height:1;padding:10px 13px;box-shadow:inset 0 0 0 1px #ffffff14;pointer-events:none}
@@ -110,6 +125,7 @@ dialog p{margin:16px 0 24px;color:#c0ccdc;line-height:1.6}
 #assistance,#geometryMode{font-size:13px;color:#ffcd86}
 #assistance{padding:7px 11px;border:1px solid #6a5134;border-radius:8px;background:#372a1b}
 #panels{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:0 20px 13px;padding:4px;border-radius:11px;background:#0d1118}
+#panels:has(#turnTab:not([hidden])){grid-template-columns:repeat(4,1fr)}
 #panels button{font-size:15px;height:34px;padding:0 8px;color:#aebaca;border-color:transparent;box-shadow:none;background:transparent}
 #panels button[aria-pressed=true]{color:var(--a);background:#1d3936;border-color:#365e56}
 #panels button:enabled:hover{color:white;background:#293844}

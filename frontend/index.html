@@ -16,8 +16,15 @@
     </svg>CaP-X
   </div>
   <span class="divider"></span>
-  <div class="task">Weight classification</div>
-  <div class="legend"><span><i class="blue"></i>Light</span><span><i class="yellow"></i>Heavy</span></div>
+  <div id="session">
+    <label>Task<select id="task" disabled></select></label>
+    <label>Seed<input id="seed" type="number" min="0" max="4294967295" step="1" disabled></label>
+    <label>Tactile<select id="mode" disabled>
+      <option value="off">Off</option><option value="raw">Raw</option><option value="features">Features</option>
+    </select></label>
+    <button id="load" disabled>Load</button>
+  </div>
+  <div class="mission"><strong id="activeTask"></strong><div id="goal"></div></div>
   <div class="telemetry">
     <span id="assistance" hidden>Geometry assisted</span>
     <span id="connection"><i></i><b>Connecting</b></span>
@@ -33,6 +40,10 @@
         <div class="source"><i data-icon="camera"></i><span id="primaryTitle">External camera</span></div>
         <div class="step">STEP <b id="step">—</b></div>
         <div id="reticle" hidden></div>
+        <div id="blindView" hidden>
+          <h2>Blind box</h2>
+          <dl id="bounds"></dl>
+        </div>
         <div id="offline">Waiting for cameras</div>
       </div>
       <div class="target">
@@ -97,7 +108,17 @@
       <button data-panel="move" aria-pressed="true">Move</button>
       <button data-panel="pose">Pose</button>
       <button data-panel="grip">Gripper</button>
+      <button id="turnTab" data-panel="turn" hidden>Turn</button>
     </nav>
+    <div id="turnPanel" class="panel numeric" hidden>
+      <div class="row"><h3>Gripper rotation</h3><span>Light bulb</span></div>
+      <div class="fields three">
+        <label>Angle · °<input id="turn" type="number" min="-360" max="360" step="any"></label>
+        <label>Steps<input id="turnSteps" type="number" min="1" max="800" step="1"></label>
+        <label>Feed · mm/rev<input id="feed" type="number" min="-100" max="100" step="any" placeholder="Optional" title="Positive: down. Negative: up. Blank: rotation only."></label>
+      </div>
+      <button id="reviewTurn" class="review">Review rotation</button>
+    </div>
     <div id="movePanel" class="panel">
       <section class="quick">
         <div class="row"><h3>Quick move</h3><span>Press − or + to move now</span></div>

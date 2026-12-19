@@ -36,14 +36,24 @@ async function run(){
   try{
     const tab=await browser.newPage({viewport:{width:1440,height:900},offline:true});
     await tab.goto(pathToFileURL(path.join(root,'frontend/index.html')).href+'#replay');
-    const gui=encoder('gui'), head=encoder('external'), wrist=encoder('wrist');
-    encoders.push(gui,head,wrist);
+    const gui=encoder('gui');
+    encoders.push(gui);
+    const privateView=rows[0].task==='blind_pick_balls';
+    const streams=(privateView?['observer']:['head','wrist'])
+      .filter(k=>fs.existsSync(path.join(stage,rows[0].frame.seq+'-'+k+'.jpg')))
+      .map(k=>{
+        const video=encoder(k==='wrist'?'wrist':'external');
+        encoders.push(video);
+        return {k,video};
+      });
     let total=0;
     for(const [i,row] of rows.entries()){
       const bytes = k=>fs.readFileSync(path.join(stage,row.frame.seq+'-'+k+'.jpg'));
-      const a=bytes('head'), b=bytes('wrist');
-      const images={head:'data:image/jpeg;base64,'+a.toString('base64'),
-        wrist:'data:image/jpeg;base64,'+b.toString('base64')};
+      const images={};
+      for(const stream of streams){
+        stream.frame=bytes(stream.k);
+        if(!privateView)images[stream.k]='data:image/jpeg;base64,'+stream.frame.toString('base64');
+      }
       for(const side of ['left','right']){
         if(row.frame.tactile?.[side]?.png_bytes){
           const png=fs.readFileSync(path.join(stage,row.frame.seq+'-'+side+'.png'));
@@ -57,11 +67,11 @@ async function run(){
       const shot=await tab.screenshot({type:'jpeg',quality:94,animations:'disabled'});
       const dt=rows[i+1]?rows[i+1].elapsed_s-row.elapsed_s:1;
       const repeat=Math.max(1,Math.round(Math.min(2,dt)*fps));
-      await Promise.all([gui.push(shot,repeat),head.push(a,repeat),wrist.push(b,repeat)]);
+      await Promise.all([gui.push(shot,repeat),...streams.map(s=>s.video.push(s.frame,repeat))]);
       total+=repeat;
     }
     await Promise.all(encoders.map(e=>e.close()));
-    console.log('Saved three videos',total,'frames at',fps,'fps.');
+    console.log('Saved',encoders.length,'videos',total,'frames at',fps,'fps.');
   }finally{
     encoders.forEach(e=>e.stop());
     await browser.close();
